@@ -109,3 +109,24 @@ test("CONTROL: an RS256 token is refused even when the issuer's key set also hol
         .setIssuer(ISS).setAudience(CLIENT).setSubject("pw_x").setIssuedAt().setExpirationTime("5m").sign(rsa.privateKey);
     await refuses(createBridge({ issuer: ISS, clientId: CLIENT, auth, keys: mixed }).exchange(t, { nonce: "n-1" }), "invalid_token");
 });
+
+// ⭐ 0.2.0 — copyClaims (founder 2026-11-25: "yes to passkey's four letters"): login.333.eco gives its own apps `pk`, the four letters of the
+//   passkey pressed; an app that asks copies it as `hb_pk`. Each with its control.
+test("copyClaims copies a listed claim as hb_<name>; CONTROL: not listed, not copied", async () => {
+    await bridge({ copyClaims: ["pk"] }).exchange(await idToken({ extra: { pk: "UHDD" } }), { nonce: "n-1" });
+    assert.deepEqual(minted.at(-1).claims, { hb_pk: "UHDD", hb_amr: ["hwk", "user"], hb_passkey: true });
+    await bridge().exchange(await idToken({ extra: { pk: "UHDD" } }), { nonce: "n-1" });
+    assert.deepEqual(minted.at(-1).claims, { hb_amr: ["hwk", "user"], hb_passkey: true }, "CONTROL: an app that doesn't ask gets nothing more");
+});
+test("copyClaims leaves out what is absent, an object, or too long", async () => {
+    for (const extra of [{}, { pk: { a: 1 } }, { pk: "x".repeat(65) }, { pk: null }]) {
+        await bridge({ copyClaims: ["pk"] }).exchange(await idToken({ extra }), { nonce: "n-1" });
+        assert.deepEqual(minted.at(-1).claims, { hb_amr: ["hwk", "user"], hb_passkey: true }, JSON.stringify(extra));
+    }
+});
+test("⛔ copyClaims can never replace hb_amr, hb_passkey or hb_acr, and takes plain names only", async () => {
+    for (const n of ["amr", "passkey", "acr", "PK", "pk-1", "", "a".repeat(33)]) assert.throws(() => bridge({ copyClaims: [n] }), (e) => e instanceof BridgeError && e.code === "bad_option", n);
+    // CONTROL: even a token that carries a claim named passkey can't reach hb_passkey through copyClaims (the name is refused above)
+    await bridge({ copyClaims: ["pk"] }).exchange(await idToken({ amr: ["sms"], extra: { passkey: true, pk: "UHDD" } }), { nonce: "n-1" });
+    assert.equal(minted.at(-1).claims.hb_passkey, false);
+});

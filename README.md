@@ -15,6 +15,7 @@ const bridge = createBridge({
   clientId: "<your client id>",
   auth: getAuth(),
   requirePasskey: false,          // true refuses email- and SMS-code log-ins
+  copyClaims: [],                 // 0.2.0: other ID-token claims to copy as hb_<name>, e.g. ["pk"] → hb_pk
 });
 
 // in your HTTPS function, with the nonce YOUR session issued (and then discards):

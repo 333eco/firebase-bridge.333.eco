@@ -38,6 +38,12 @@ export interface BridgeOptions {
     keys?: JWTVerifyGetKey;
     /** Prefix for the Firebase uid. Default "hb:". */
     uidPrefix?: string;
+    /**
+     * ⭐ 0.2.0 — other claims of the verified ID token to copy into the custom token, each as `hb_<name>` (e.g. `["pk"]` → `hb_pk`, the four
+     * letters of the passkey pressed, which login.333.eco gives its own apps only). Copied only when present and a short string, a number or
+     * a boolean; anything else is left out. ⛔ It can never replace `hb_amr`, `hb_passkey` or `hb_acr`: those names are refused.
+     */
+    copyClaims?: readonly string[];
 }
 
 export interface ExchangeResult {
@@ -53,7 +59,7 @@ export interface ExchangeResult {
 
 /** Why an exchange was refused. `code` is stable; `message` is for logs, never for end users. */
 export class BridgeError extends Error {
-    constructor(readonly code: "invalid_token" | "wrong_nonce" | "passkey_required" | "too_old" | "bad_subject", message: string) {
+    constructor(readonly code: "invalid_token" | "wrong_nonce" | "passkey_required" | "too_old" | "bad_subject" | "bad_option", message: string) {
         super(message);
         this.name = "BridgeError";
     }
@@ -61,7 +67,10 @@ export class BridgeError extends Error {
 
 const PASSKEY_METHODS = new Set(["hwk", "swk"]);
 
+/** A claim the bridge may copy: a plain lowercase name, never one the bridge sets itself. */
+const COPYABLE = /^[a-z][a-z0-9_]{0,31}$/, OWN = new Set(["amr", "passkey", "acr"]);
 export function createBridge(opts: BridgeOptions) {
+    for (const n of opts.copyClaims ?? []) if (!COPYABLE.test(n) || OWN.has(n)) throw new BridgeError("bad_option", `copyClaims: "${n}" is not a claim the bridge copies`);
     if (!/^https:\/\/[^/]+$/.test(opts.issuer)) throw new TypeError("issuer must be an https origin with no path, e.g. https://login.333.eco");
     if (!opts.clientId) throw new TypeError("clientId is required");
     if (!opts.auth || typeof opts.auth.createCustomToken !== "function") throw new TypeError("auth must provide createCustomToken");
@@ -100,7 +109,13 @@ export function createBridge(opts: BridgeOptions) {
         const uid = prefix + sub;
         // Firebase uids are at most 128 characters; a pairwise sub is far shorter, but refuse rather than truncate.
         if (!sub || uid.length > 128) throw new BridgeError("bad_subject", "subject missing or too long for a Firebase uid");
+        const copied: Record<string, string | number | boolean> = {};
+        for (const n of opts.copyClaims ?? []) {
+            const v = (payload as Record<string, unknown>)[n];
+            if ((typeof v === "string" && v.length <= 64) || (typeof v === "number" && Number.isFinite(v)) || typeof v === "boolean") copied[`hb_${n}`] = v;
+        }
         const customToken = await opts.auth.createCustomToken(uid, {
+            ...copied,
             hb_amr: amr,
             hb_passkey: passkey,
             ...(typeof payload.acr === "string" ? { hb_acr: payload.acr } : {}),
